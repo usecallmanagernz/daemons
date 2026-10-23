@@ -8,6 +8,7 @@ import sys
 import os.path
 import re
 import getopt
+import enum
 import traceback
 import socket
 import ssl
@@ -18,74 +19,90 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, ec
 
 
-PROTOCOL_ID = 85
-PROTOCOL_VERSION = 3
-
-COMMAND_AUTH_REQUEST = 1
-COMMAND_AUTH_RESPONSE = 2
-COMMAND_KEY_GENERATE_REQUEST = 3
-COMMAND_KEY_GENERATE_RESPONSE = 4
-COMMAND_ENCRYPT_RESPONSE = 5
-COMMAND_ENCRYPT_REQUEST = 6
-COMMAND_DECRYPT_REQUEST = 7
-COMMAND_DECRYPT_RESPONSE = 8
-COMMAND_STORE_CERTIFICATE_REQUEST = 9
-COMMAND_STORE_CERTIFICATE_RESPONSE = 10
-COMMAND_FETCH_CERTIFICATE_REQUEST = 11
-COMMAND_FETCH_CERTIFICATE_RESPONSE = 12
-COMMAND_DELETE_CERTIFICATE_REQUEST = 13
-COMMAND_DELETE_CERTIFICATE_RESPONSE = 14
-COMMAND_END_SESSION = 15
-COMMAND_RETRY_LATER = 16
-COMMAND_REQUEST_IN_PROGRESS = 17
-COMMAND_STATUS_REQUEST = 18
-COMMAND_STATUS_RESPONSE = 19
-COMMAND_ABORT_REQUEST = 20
-COMMAND_ABORT_RESPONSE = 21
-COMMAND_SIGN_CERTIFICATE_REQUEST = 22
-COMMAND_SIGN_CERTIFICATE_RESPONSE = 23
-
-ELEMENT_REASON = 1
-ELEMENT_REASON_INFO = 2
-ELEMENT_CERTIFICATE_TYPE = 3
-ELEMENT_CERTIFICATE = 4
-ELEMENT_CERTIFICATE_ID = 5
-ELEMENT_SIGNED_DATA = 6
-ELEMENT_VERSION = 7
-ELEMENT_AUTH_TYPE = 8
-ELEMENT_PUBLIC_KEY = 9
-ELEMENT_KEY_SIZE = 10
-ELEMENT_PASSWORD = 11
-ELEMENT_RETRY_DELAY = 12
-ELEMENT_DEVICE_NAME = 13
-ELEMENT_SUDI_DATA = 16
-ELEMENT_KEY_TYPE = 17
-ELEMENT_CURVE = 18
-ELEMENT_DIGEST_TYPE = 19
-ELEMENT_SHA2_SIGNED_DATA = 20
-
-REASON_NO_ACTION = 0
-REASON_UPDATE_CERTIFICATE = 1
-REASON_INVALID_ELEMENT = 7
-REASON_UNKNOWN_DEVICE = 9
-
-HASH_SHA1 = 1
-HASH_SHA256 = 2
-HASH_SHA512 = 3
-
-CERTIFICATE_TYPE_LSC = 1
-CERTIFICATE_TYPE_MIC = 2
-
-KEY_TYPE_RSA = 0
-KEY_TYPE_EC = 1
-
-CURVE_SECP256R1 = 0
-CURVE_SECP384R1 = 1
-CURVE_SECP521R1 = 2
-
-
 class ProgramError(Exception):
     pass
+
+
+class Protocol(enum.IntEnum):
+    HEADER_LENGTH = 8
+    ID = 85
+    VERSION = 3
+
+
+class Command(enum.IntEnum):
+    AUTHENTICATION_REQUEST = 1
+    AUTHENTICATION_RESPONSE = 2
+    GENERATE_KEY_REQUEST = 3
+    GENERATE_KEY_RESPONSE = 4
+    ENCRYPT_RESPONSE = 5
+    ENCRYPT_REQUEST = 6
+    DECRYPT_REQUEST = 7
+    DECRYPT_RESPONSE = 8
+    STORE_CERTIFICATE_REQUEST = 9
+    STORE_CERTIFICATE_RESPONSE = 10
+    FETCH_CERTIFICATE_REQUEST = 11
+    FETCH_CERTIFICATE_RESPONSE = 12
+    DELETE_CERTIFICATE_REQUEST = 13
+    DELETE_CERTIFICATE_RESPONSE = 14
+    END_SESSION = 15
+    RETRY_LATER = 16
+    REQUEST_IN_PROGRESS = 17
+    STATUS_REQUEST = 18
+    STATUS_RESPONSE = 19
+    ABORT_REQUEST = 20
+    ABORT_RESPONSE = 21
+    SIGN_CERTIFICATE_REQUEST = 22
+    SIGN_CERTIFICATE_RESPONSE = 23
+
+
+class Element(enum.IntEnum):
+    REASON = 1
+    REASON_INFO = 2
+    CERTIFICATE_TYPE = 3
+    CERTIFICATE = 4
+    CERTIFICATE_ID = 5
+    SIGNED_DATA = 6
+    VERSION = 7
+    AUTHENTICATION_TYPE = 8
+    PUBLIC_KEY = 9
+    KEY_SIZE = 10
+    PASSWORD = 11
+    RETRY_DELAY = 12
+    DEVICE_NAME = 13
+    SUDI_DATA = 16
+    KEY_TYPE = 17
+    CURVE = 18
+    DIGEST_TYPE = 19
+    SHA2_SIGNED_DATA = 20
+
+
+class Reason(enum.IntEnum):
+    NO_ACTION = 0
+    UPDATE_CERTIFICATE = 1
+    INVALID_ELEMENT = 7
+    UNKNOWN_DEVICE = 9
+
+
+class HashAlgorithm(enum.IntEnum):
+    SHA1 = 1
+    SHA256 = 2
+    SHA512 = 3
+
+
+class CertificateType(enum.IntEnum):
+    LSC = 1
+    MIC = 2
+
+
+class KeyType(enum.IntEnum):
+    RSA = 0
+    EC = 1
+
+
+class Curve(enum.IntEnum):
+    SECP256R1 = 0
+    SECP384R1 = 1
+    SECP521R1 = 2
 
 
 class CapfClient:
@@ -102,7 +119,7 @@ class CapfClient:
                 ssl_context.load_verify_locations(cafile = capf_certificate_file)
 
         except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-            raise ProgramError(f'Unable to load {capf_certificate_file}: {error.strerror}')
+            raise ProgramError(f"Unable to load {capf_certificate_file}: {error.strerror}")
 
         ssl_context.verify_mode = ssl.CERT_REQUIRED
         ssl_context.check_hostname = False
@@ -121,88 +138,69 @@ class CapfClient:
             raise ProgramError(error.strerror)
 
     def __del__(self):
-        if self.socket is not None:
+        if self.socket:
             self.socket.close()
 
     def send_response(self, command, elements):
         response = bytes()
 
-        reason = elements.get(ELEMENT_REASON, None)
+        if (reason := elements.get(Element.REASON, None)) is not None:
+            response += struct.pack("> B H B", Element.REASON, 1, reason)
 
-        if reason is not None:
-            response += struct.pack('> B H B', ELEMENT_REASON, 1, reason)
+        if (certificate_type := elements.get(Element.CERTIFICATE_TYPE, None)) is not None:
+            response += struct.pack("> B H B", Element.CERTIFICATE_TYPE, 1, certificate_type)
 
-        certificate_type = elements.get(ELEMENT_CERTIFICATE_TYPE, None)
+        if (certificate := elements.get(Element.CERTIFICATE, None)) is not None:
+            certificate = struct.pack("> B", 1) + certificate
 
-        if certificate_type is not None:
-            response += struct.pack('> B H B', ELEMENT_CERTIFICATE_TYPE, 1, certificate_type)
+            response += struct.pack("> B H", Element.CERTIFICATE, len(certificate)) + certificate
 
-        certificate = elements.get(ELEMENT_CERTIFICATE, None)
+        if (signed_data := elements.get(Element.SIGNED_DATA, None)) is not None:
+            response += struct.pack("> B H", Element.SIGNED_DATA, len(signed_data)) + signed_data
 
-        if certificate is not None:
-            certificate = struct.pack('> B H B B', 1, len(certificate) + 2, 0, CERTIFICATE_TYPE_LSC) + certificate
+        if (version := elements.get(Element.VERSION, None)) is not None:
+            response += struct.pack("> B H B", Element.VERSION, 1, version)
 
-            response += struct.pack('> B H', ELEMENT_CERTIFICATE, len(certificate)) + certificate
+        if (password := elements.get(Element.PASSWORD, None)) is not None:
+            password = password.encode() + b"\x00"
 
-        signed_data = elements.get(ELEMENT_SIGNED_DATA, None)
+            response += struct.pack("> B H", Element.PASSWORD, len(password)) + password
 
-        if signed_data is not None:
-            response += struct.pack('> B H', ELEMENT_SIGNED_DATA, len(signed_data)) + signed_data
+        if (device_name := elements.get(Element.DEVICE_NAME, None)) is not None:
+            device_name = device_name.encode() + b"\x00"
 
-        version = elements.get(ELEMENT_VERSION, None)
+            response += struct.pack("> B H", Element.DEVICE_NAME, len(device_name)) + device_name
 
-        if version is not None:
-            response += struct.pack('> B H B', ELEMENT_VERSION, 1, version)
+        if (sudi_data := elements.get(Element.SUDI_DATA, None)) is not None:
+            response += struct.pack("> B H", Element.SUDI_DATA, len(sudi_data)) + sudi_data
 
-        password = elements.get(ELEMENT_PASSWORD, None)
+        if (public_key := elements.get(Element.PUBLIC_KEY, None)) is not None:
+            response += struct.pack("> B H", Element.PUBLIC_KEY, len(public_key)) + public_key
 
-        if password is not None:
-            password = password.encode('utf-8') + b'\x00'
+        if (sha2_signed_data := elements.get(Element.SHA2_SIGNED_DATA, None)) is not None:
+            response += struct.pack("> B H", Element.SHA2_SIGNED_DATA, len(sha2_signed_data)) + sha2_signed_data
 
-            response += struct.pack('> B H', ELEMENT_PASSWORD, len(password)) + password
-
-        device_name = elements.get(ELEMENT_DEVICE_NAME, None)
-
-        if device_name is not None:
-            device_name = device_name.encode('utf-8') + b'\x00'
-
-            response += struct.pack('> B H', ELEMENT_DEVICE_NAME, len(device_name)) + device_name
-
-        sudi_data = elements.get(ELEMENT_SUDI_DATA, None)
-
-        if sudi_data is not None:
-            response += struct.pack('> B H', ELEMENT_SUDI_DATA, len(sudi_data)) + sudi_data
-
-        public_key = elements.get(ELEMENT_PUBLIC_KEY, None)
-
-        if public_key is not None:
-            response += struct.pack('> B H', ELEMENT_PUBLIC_KEY, len(public_key)) + public_key
-
-        sha2_signed_data = elements.get(ELEMENT_SHA2_SIGNED_DATA, None)
-
-        if sha2_signed_data is not None:
-            response += struct.pack('> B H', ELEMENT_SHA2_SIGNED_DATA, len(sha2_signed_data)) + sha2_signed_data
-
-        self.socket.sendall(struct.pack('> B B I H', PROTOCOL_ID, command, self.session_id, len(response)) + response)
+        self.socket.sendall(struct.pack("> B B I H",
+            Protocol.ID, command, self.session_id, len(response)) + response)
 
     def receive_request(self):
-        request = self.socket.recv(8)
+        request = self.socket.recv(Protocol.HEADER_LENGTH)
 
         if not len(request):
-            raise ProgramError('Server closed socket')
+            raise ProgramError("Server closed socket")
 
-        if len(request) != 8:
-            raise ProgramError('Invalid header length')
+        if len(request) != Protocol.HEADER_LENGTH:
+            raise ProgramError("Invalid header length")
 
-        (protocol_id, command, session_id, request_length) = struct.unpack('> B B I H', request)
+        protocol_id, command, session_id, request_length = struct.unpack("> B B I H", request)
 
-        if protocol_id != PROTOCOL_ID:
-            raise ProgramError(f'Invalid protocol ID: {protocol_id}')
+        if protocol_id != Protocol.ID:
+            raise ProgramError(f"Invalid protocol ID: {protocol_id}")
 
-        if self.session_id is None:
+        if not self.session_id:
             self.session_id = session_id
         elif session_id != self.session_id:
-            raise ProgramError(f'Mismatched session ID: {session_id}')
+            raise ProgramError(f"Mismatched session ID: {session_id}")
 
         request = bytes()
 
@@ -215,446 +213,471 @@ class CapfClient:
             request += request_chunk
 
         if len(request) != request_length:
-            raise ProgramError('Truncated request')
+            raise ProgramError("Truncated request")
 
         elements = {}
-        index = 0
+        tag_index = 0
 
-        while index < len(request):
-            (tag, length) = struct.unpack_from('> B H', request, index)
-            index += 3
+        while tag_index < len(request):
+            tag, tag_length = struct.unpack_from("> B H", request, tag_index)
+            tag_index += 3
 
-            if tag == ELEMENT_REASON:
-                reason = request[index]
-                elements[ELEMENT_REASON] = reason
+            if not tag_length:
+                raise ProgramError("Invalid element tag length")
 
-            elif tag == ELEMENT_REASON_INFO:
-                reason_info = request[index:index + length]
-                reason_info = reason_info[:1].decode('utf-8')
+            match tag, request[tag_index:tag_index + tag_length]:
+                case Element.REASON, reason:
+                    elements[Element.REASON] = struct.unpack("B", reason)[0]
 
-                elements[ELEMENT_REASON_INFO] = reason_info
+                case Element.REASON_INFO, reason_info:
+                    elements[Element.REASON_INFO] = reason_info[:1].decode()
 
-            elif tag == ELEMENT_CERTIFICATE_TYPE:
-                certificate_type = request[index]
-                elements[ELEMENT_CERTIFICATE_TYPE] = certificate_type
+                case Element.CERTIFICATE_TYPE, certificate_type:
+                    elements[Element.CERTIFICATE_TYPE] = struct.unpack("B", certificate_type)[0]
 
-            elif tag == ELEMENT_CERTIFICATE:
-                certificate = request[index:index + length]
-                certificate = certificate[5:]
+                case Element.CERTIFICATE, certificate:
+                    elements[Element.CERTIFICATE] = certificate[1:]
 
-                elements[ELEMENT_CERTIFICATE] = certificate
+                case Element.VERSION, version:
+                    elements[Element.VERSION] = struct.unpack("B", version)[0]
 
-            elif tag == ELEMENT_VERSION:
-                version = request[index]
-                elements[ELEMENT_VERSION] = version
+                case Element.AUTHENTICATION_TYPE, authentication_type:
+                    elements[Element.AUTHENTICATION_TYPE] = struct.unpack("B", authentication_type)[0]
 
-            elif tag == ELEMENT_AUTH_TYPE:
-                auth_type = request[index]
-                elements[ELEMENT_AUTH_TYPE] = auth_type
+                case Element.KEY_SIZE, key_size:
+                    elements[Element.KEY_SIZE] = struct.unpack("> H", key_size)[0]
 
-            elif tag == ELEMENT_KEY_SIZE:
-                (key_size,) = struct.unpack_from('> H', request, index)
-                elements[ELEMENT_KEY_SIZE] = key_size
+                case Element.KEY_TYPE, key_type:
+                    elements[Element.KEY_TYPE] = struct.unpack("B", key_type)[0]
 
-            elif tag == ELEMENT_KEY_TYPE:
-                key_type = request[index]
-                elements[ELEMENT_KEY_TYPE] = key_type
+                case Element.CURVE, curve:
+                    elements[Element.CURVE] = struct.unpack("B", curve)[0]
 
-            elif tag == ELEMENT_CURVE:
-                curve = request[index]
-                elements[ELEMENT_CURVE] = curve
+                case _:
+                    raise ProgramError(f"Unknown element tag: {tag}")
 
-            else:
-                raise ProgramError(f'Unknown element tag: {tag}')
-
-            index += length
+            tag_index += tag_length
 
         return command, elements
 
-    def scheduled_operation(self, device_name, password, local_certificate_file, sudi_certificate_file, certificate_file):
+    def scheduled_command(self, device_name, password, local_certificate_file, installed_certificate_file):
         command, elements = self.receive_request()
 
-        if command != COMMAND_AUTH_REQUEST:
-            raise ProgramError(f'Unexpected command: {command}')
+        if command != Command.AUTHENTICATION_REQUEST:
+            raise ProgramError(f"Unexpected command: {command}")
 
-        version = elements.get(ELEMENT_VERSION, None)
+        if (version := elements.get(Element.VERSION, None)) is None:
+            raise ProgramError("Missing version")
 
-        if version > PROTOCOL_VERSION:
-            raise ProgramError(f'Invalid protocol version: {version}')
+        if version > Protocol.VERSION:
+            raise ProgramError(f"Invalid protocol version: {version}")
 
-        auth_elements = {ELEMENT_PASSWORD: password or ''}
+        authentication_elements = {Element.PASSWORD: password or ""}
 
-        if local_certificate_file is not None:
+        if local_certificate_file:
             certificate, signed_data, sha2_signed_data = self.get_signed_data(device_name, local_certificate_file)
-            sudi_data = self.get_sudi_data(sudi_certificate_file or local_certificate_file)
 
-            auth_elements.update({
-                ELEMENT_CERTIFICATE: certificate,
-                ELEMENT_SIGNED_DATA: signed_data,
-                ELEMENT_SHA2_SIGNED_DATA: sha2_signed_data,
-                ELEMENT_SUDI_DATA: sudi_data
+            authentication_elements.update({
+                Element.CERTIFICATE: certificate,
+                Element.SIGNED_DATA: signed_data,
+                Element.SHA2_SIGNED_DATA: sha2_signed_data,
             })
 
-        self.send_response(COMMAND_AUTH_RESPONSE, {
-            ELEMENT_REASON: REASON_UPDATE_CERTIFICATE,
-            ELEMENT_VERSION: version,
-            ELEMENT_DEVICE_NAME: device_name,
-            **auth_elements
+        if installed_certificate_file:
+            sudi_data = self.get_sudi_data(installed_certificate_file)
+
+            authentication_elements.update({
+                Element.SUDI_DATA: sudi_data
+            })
+
+        self.send_response(Command.AUTHENTICATION_RESPONSE, {
+            Element.REASON: Reason.UPDATE_CERTIFICATE,
+            Element.VERSION: version,
+            Element.DEVICE_NAME: device_name,
+            **authentication_elements
         })
 
         command, elements = self.receive_request()
 
-        if command == COMMAND_KEY_GENERATE_REQUEST:
-            key_type = elements.get(ELEMENT_KEY_TYPE, None)
-            key_size = elements.get(ELEMENT_KEY_SIZE, None)
-            curve = elements.get(ELEMENT_CURVE, None)
+        match command:
+            case Command.GENERATE_KEY_REQUEST:
+                if (key_type := elements.get(Element.KEY_TYPE, None)) is None:
+                    print("Missing key-type")
+                    return
 
-            self.generate_key(key_type, key_size, curve, certificate_file)
+                key_size = elements.get(Element.KEY_SIZE, None)
+                curve = elements.get(Element.CURVE, None)
 
-        elif command == COMMAND_FETCH_CERTIFICATE_REQUEST:
-            self.store_certificate(certificate_file)
+                self.generate_key(device_name, key_type, key_size, curve, local_certificate_file)
 
-        elif command == COMMAND_DELETE_CERTIFICATE_REQUEST:
-            self.delete_certificate(certificate_file)
+            case Command.FETCH_CERTIFICATE_REQUEST:
+                self.fetch_certificate(local_certificate_file, installed_certificate_file)
 
-        elif command == COMMAND_END_SESSION:
-            reason = elements.get(ELEMENT_REASON, -1)
+            case Command.DELETE_CERTIFICATE_REQUEST:
+                self.delete_certificate(device_name, local_certificate_file)
 
-            if reason in (REASON_NO_ACTION, REASON_UPDATE_CERTIFICATE):
-                print('No scheduled operation')
-            elif reason == REASON_UNKNOWN_DEVICE:
-                print(f'Unknown device: {device_name}')
-            else:
-                print(f'Server ended session: {reason}')
+            case Command.END_SESSION:
+                reason = elements.get(Element.REASON, -1)
 
-        else:
-            raise ProgramError(f'Unexpected command: {command}')
+                match reason:
+                    case Reason.NO_ACTION | Reason.UPDATE_CERTIFICATE:
+                        print("No scheduled command")
+                    case Reason.UNKNOWN_DEVICE:
+                        print(f"Unknown device: {device_name}")
+                    case Reason.INVALID_ELEMENT:
+                        print("Invalid password or certificate")
+                    case _:
+                        print(f"Server ended session: {reason}")
+
+            case _:
+                raise ProgramError(f"Unexpected command: {command}")
 
     def get_signed_data(self, device_name, local_certificate_file):
         try:
-            with open(local_certificate_file, 'rb') as file:
+            with open(local_certificate_file, "rb") as file:
                 certificate = private_key = file.read()
 
         except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-            raise ProgramError(f'{error.strerror}: {error.filename}')
+            raise ProgramError(f"{error.strerror}: {error.filename}")
 
         try:
             certificate = x509.load_pem_x509_certificate(certificate)
         except ValueError:
-            raise ProgramError(f'No certificate in file: {local_certificate_file}')
+            raise ProgramError(f"No certificate in file: {local_certificate_file}")
 
         public_key = certificate.public_key()
 
         if not isinstance(public_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey)):
-            raise ProgramError(f'No RSA or EC public-key in file: {local_certificate_file}')
+            raise ProgramError(f"No RSA or EC public-key in file: {local_certificate_file}")
 
         try:
             private_key = serialization.load_pem_private_key(private_key, None)
         except ValueError:
-            raise ProgramError(f'No private-key in file: {local_certificate_file}')
+            raise ProgramError(f"No private-key in file: {local_certificate_file}")
 
         if not isinstance(private_key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
-            raise ProgramError(f'No RSA or EC private-key in file: {local_certificate_file}')
+            raise ProgramError(f"No RSA or EC private-key in file: {local_certificate_file}")
 
         certificate = certificate.public_bytes(serialization.Encoding.DER)
-
-        auth_data = device_name.encode('utf-8') + b'\x00' + certificate
+        authentication_data = device_name.encode() + b"\x00" + certificate
 
         if isinstance(private_key, rsa.RSAPrivateKey):
-            signed_data = self.rsa_private_encrypt(private_key, auth_data, hashes.SHA1())
-            sha2_signed_data = self.rsa_private_encrypt(private_key, auth_data, hashes.SHA512())
+            signed_data = self.rsa_private_encrypt(private_key, authentication_data, hashes.SHA1())
+            sha2_signed_data = self.rsa_private_encrypt(private_key, authentication_data, hashes.SHA512())
 
         elif isinstance(private_key, ec.EllipticCurvePrivateKey):
-            signed_data = private_key.sign(auth_data, ec.ECDSA(hashes.SHA1()))
-            sha2_signed_data = private_key.sign(auth_data, ec.ECDSA(hashes.SHA512()))
+            signed_data = private_key.sign(authentication_data, ec.ECDSA(hashes.SHA1()))
+            sha2_signed_data = private_key.sign(authentication_data, ec.ECDSA(hashes.SHA512()))
 
-        sha2_signed_data = struct.pack('> B H', HASH_SHA512, len(sha2_signed_data)) + sha2_signed_data
+        sha2_signed_data = struct.pack("> B H", HashAlgorithm.SHA512, len(sha2_signed_data)) + sha2_signed_data
 
         return certificate, signed_data, sha2_signed_data
 
-    def get_sudi_data(self, sudi_certificate_file):
+    def get_sudi_data(self, installed_certificate_file):
         try:
-            with open(sudi_certificate_file, 'rb') as file:
+            with open(installed_certificate_file, "rb") as file:
                 certificate = private_key = file.read()
 
         except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-            raise ProgramError(f'{error.strerror}: {error.filename}')
+            raise ProgramError(f"{error.strerror}: {error.filename}")
 
         try:
             certificate = x509.load_pem_x509_certificate(certificate)
         except ValueError:
-            raise ProgramError(f'No certificate in file: {sudi_certificate_file}')
+            raise ProgramError(f"No certificate in file: {installed_certificate_file}")
 
         public_key = certificate.public_key()
 
         if not isinstance(public_key, rsa.RSAPublicKey):
-            raise ProgramError(f'No RSA public-key in file: {sudi_certificate_file}')
+            raise ProgramError(f"No RSA public-key in file: {installed_certificate_file}")
 
         try:
             private_key = serialization.load_pem_private_key(private_key, None)
         except ValueError:
-            raise ProgramError(f'No private-key in file: {sudi_certificate_file}')
+            raise ProgramError(f"No private-key in file: {installed_certificate_file}")
 
         if not isinstance(private_key, rsa.RSAPrivateKey):
             return None
 
         certificate = certificate.public_bytes(serialization.Encoding.DER)
 
-        # Cisco's CAPF server uses whatever the host's endianess is so the session ID is encoded as little-endian
-        auth_data = struct.pack('< I', self.session_id) + certificate
+        # Cisco"s CAPF server uses whatever the host"s endianess is so the session ID is encoded as little-endian
+        authentication_data = struct.pack("< I", self.session_id) + certificate
 
-        signed_data = self.rsa_private_encrypt(private_key, auth_data, hashes.SHA1())
-        sha2_signed_data = self.rsa_private_encrypt(private_key, auth_data, hashes.SHA512())
+        signed_data = self.rsa_private_encrypt(private_key, authentication_data, hashes.SHA1())
+        sha2_signed_data = self.rsa_private_encrypt(private_key, authentication_data, hashes.SHA512())
 
-        sudi_data = (struct.pack('> B H', 0, len(certificate)) + certificate +
-                     struct.pack('> B H', HASH_SHA1, len(signed_data)) + signed_data +
-                     struct.pack('> B H', HASH_SHA512, len(sha2_signed_data)) + sha2_signed_data)
+        sudi_data = (struct.pack("> B H", 0, len(certificate)) + certificate +
+                     struct.pack("> B H", HashAlgorithm.SHA1, len(signed_data)) + signed_data +
+                     struct.pack("> B H", HashAlgorithm.SHA512, len(sha2_signed_data)) + sha2_signed_data)
 
         return sudi_data
 
-    def rsa_private_encrypt(self, private_key, auth_data, hash_algorithm):
+    def rsa_private_encrypt(self, private_key, authentication_data, hash_algorithm):
         private_numbers = private_key.private_numbers()
 
         hash = hashes.Hash(hash_algorithm)
-        hash.update(auth_data)
+        hash.update(authentication_data)
 
-        auth_data_hash = hash.finalize()
+        authentication_data_hash = hash.finalize()
 
         # Add PKCS1 type 1 padding
-        auth_data = b'\x00\x01' + (((private_key.key_size // 8) - 3 - len(auth_data_hash)) * b'\xff') + b'\x00' + auth_data_hash
-        auth_data = int.from_bytes(auth_data, byteorder = 'big')
+        authentication_data = (b"\x00\x01" +
+                               (((private_key.key_size // 8) - 3 - len(authentication_data_hash)) * b"\xff") +
+                               b"\x00" +
+                               authentication_data_hash)
+        authentication_data = int.from_bytes(authentication_data, byteorder = "big")
 
-        signed_data = pow(auth_data, private_numbers.d, private_numbers.p * private_numbers.q)
-        signed_data = signed_data.to_bytes(private_key.key_size // 8, byteorder = 'big')
+        signed_data = pow(authentication_data, private_numbers.d, private_numbers.p * private_numbers.q)
+        signed_data = signed_data.to_bytes(private_key.key_size // 8, byteorder = "big")
 
         return signed_data
 
-    def generate_key(self, key_type, key_size, curve, certificate_file):
-        self.send_response(COMMAND_REQUEST_IN_PROGRESS, {})
+    def generate_key(self, device_name, key_type, key_size, curve, local_certificate_file):
+        self.send_response(Command.REQUEST_IN_PROGRESS, {})
 
-        if key_type == KEY_TYPE_RSA:
-            if key_size not in (512, 1024, 2048, 3072, 4096):
-                raise ProgramError(f'Invalid key-size: {key_size}')
+        match key_type:
+            case KeyType.RSA:
+                if key_size not in (512, 1024, 2048, 3072, 4096):
+                    raise ProgramError(f"Invalid key-size: {key_size}")
 
-            private_key = rsa.generate_private_key(65537, key_size)
+                private_key = rsa.generate_private_key(65537, key_size)
 
-        elif key_type == KEY_TYPE_EC:
-            if curve == CURVE_SECP256R1:
-                curve_algorithm = ec.SECP256R1
-            elif curve == CURVE_SECP384R1:
-                curve_algorithm = ec.SECP384R1
-            elif curve == CURVE_SECP521R1:
-                curve_algorithm = ec.SECP521R1
-            else:
-                raise ProgramError(f'Invalid curve: {curve}')
+            case KeyType.EC:
+                match curve:
+                    case Curve.SECP256R1:
+                        curve_algorithm = ec.SECP256R1
+                    case Curve.SECP384R1:
+                        curve_algorithm = ec.SECP384R1
+                    case Curve.SECP521R1:
+                        curve_algorithm = ec.SECP521R1
+                    case _:
+                        raise ProgramError(f"Invalid curve: {curve}")
 
-            private_key = ec.generate_private_key(curve_algorithm)
+                private_key = ec.generate_private_key(curve_algorithm)
 
-        else:
-            raise ProgramError(f'Invalid key-type: {key_type}')
+            case _:
+                raise ProgramError(f"Invalid key-type: {key_type}")
 
         public_key = private_key.public_key()
 
-        self.send_response(COMMAND_KEY_GENERATE_RESPONSE, {
-            ELEMENT_PUBLIC_KEY: public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.send_response(Command.GENERATE_KEY_RESPONSE, {
+            Element.PUBLIC_KEY: public_key.public_bytes(serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo)
         })
 
         command, elements = self.receive_request()
 
-        if command != COMMAND_STORE_CERTIFICATE_REQUEST:
-            raise ProgramError(f'Unexpected command: {command}')
+        if command != Command.STORE_CERTIFICATE_REQUEST:
+            raise ProgramError(f"Unexpected command: {command}")
 
-        certificate = elements.get(ELEMENT_CERTIFICATE, None)
+        if (certificate := elements.get(Element.CERTIFICATE, None)) is None:
+            raise ProgramError("Missing certificate")
 
-        if certificate is None:
-            raise ProgramError('Missing certificate element')
+        certificate_length, certificate_type = struct.unpack_from("> H x B", certificate, 0)
+
+        if certificate_type != CertificateType.LSC:
+            raise ProgramError(f"Invalid certificate type: {certificate_type}")
+
+        certificate = certificate[4:4 + (certificate_length - 2)]
 
         try:
             certificate = x509.load_der_x509_certificate(certificate)
         except ValueError:
-            raise ProgramError('Invalid certificate')
+            raise ProgramError("Invalid certificate")
+
+        if not local_certificate_file:
+            local_certificate_file = device_name + ".pem"
 
         try:
-            with open(certificate_file, 'wb') as file:
+            with open(local_certificate_file, "wb") as file:
                 file.write(certificate.public_bytes(serialization.Encoding.PEM))
-                file.write(private_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+                file.write(private_key.private_bytes(serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 
         except (PermissionError, IsADirectoryError) as error:
-            raise ProgramError(f'{error.strerror}: {error.filename}')
+            raise ProgramError(f"{error.strerror}: {error.filename}")
 
-        print(f'Wrote {certificate_file}')
+        print(f"Stored certificate {local_certificate_file}")
 
-        self.send_response(COMMAND_STORE_CERTIFICATE_RESPONSE, {
-            ELEMENT_REASON: REASON_UPDATE_CERTIFICATE
+        self.send_response(Command.STORE_CERTIFICATE_RESPONSE, {
+            Element.REASON: Reason.UPDATE_CERTIFICATE
         })
 
         command, elements = self.receive_request()
 
-        if command != COMMAND_END_SESSION:
-            raise ProgramError(f'Unexpected command: {command}')
+        if command != Command.END_SESSION:
+            raise ProgramError(f"Unexpected command: {command}")
 
-    def store_certificate(self, certificate_file):
-        if os.path.exists(certificate_file):
+    def fetch_certificate(self, local_certificate_file, installed_certificate_file):
+        if not local_certificate_file and not installed_certificate_file:
+            raise ProgramError("Neither --lsc or --mic specified")
+
+        certificates = bytes()
+
+        for certificate_type, certificate_file in ((CertificateType.LSC, local_certificate_file),
+            (CertificateType.MIC, installed_certificate_file)):
+            if not certificate_file:
+                continue
+
+            if not os.path.exists(certificate_file):
+                raise ProgramError(f"{certificate_file} does not exist")
+
             try:
-                with open(certificate_file, 'rb') as file:
+                with open(certificate_file, "rb") as file:
                     certificate = file.read()
 
             except (PermissionError, IsADirectoryError) as error:
-                raise ProgramError(f'{error.strerror}: {error.filename}')
+                raise ProgramError(f"{error.strerror}: {error.filename}")
 
             try:
                 certificate = x509.load_pem_x509_certificate(certificate)
             except ValueError:
-                raise ProgramError('Invalid certificate')
+                raise ProgramError("Invalid certificate")
 
-            self.send_response(COMMAND_FETCH_CERTIFICATE_RESPONSE, {
-                ELEMENT_REASON: REASON_UPDATE_CERTIFICATE,
-                ELEMENT_CERTIFICATE: certificate.public_bytes(serialization.Encoding.DER)
-            })
+            certificate = certificate.public_bytes(serialization.Encoding.DER)
+            certificates += struct.pack("> H B B", len(certificate) + 2, 0, certificate_type) + certificate
 
-            print(f'Stored {certificate_file}')
+        self.send_response(Command.FETCH_CERTIFICATE_RESPONSE, {
+            Element.REASON: Reason.UPDATE_CERTIFICATE,
+            Element.CERTIFICATE: certificates
+        })
 
-        else:
-            self.send_response(COMMAND_FETCH_CERTIFICATE_RESPONSE, {ELEMENT_REASON: REASON_INVALID_ELEMENT})
-
-            print(f'{certificate_file} does not exist')
+        print(f"Fetched certificate {local_certificate_file or installed_certificate_file}")
 
         command, _ = self.receive_request()
 
-        if command != COMMAND_END_SESSION:
-            raise ProgramError(f'Unexpected command: {command}')
+        if command != Command.END_SESSION:
+            raise ProgramError(f"Unexpected command: {command}")
 
-    def delete_certificate(self, certificate_file):
-        if os.path.exists(certificate_file):
+    def delete_certificate(self, device_name, local_certificate_file):
+        if not local_certificate_file:
+            local_certificate_file = device_name + ".pem"
+
+        if os.path.exists(local_certificate_file):
             try:
-                os.unlink(certificate_file)
+                os.unlink(local_certificate_file)
             except (PermissionError, IsADirectoryError) as error:
-                raise ProgramError(f'{error.strerror}: {error.filename}')
+                raise ProgramError(f"{error.strerror}: {error.filename}")
 
-            self.send_response(COMMAND_DELETE_CERTIFICATE_RESPONSE, {ELEMENT_REASON: REASON_UPDATE_CERTIFICATE})
-
-            print(f'Deleted {certificate_file}')
+            print(f"Deleted certificate {local_certificate_file}")
 
         else:
-            self.send_response(COMMAND_DELETE_CERTIFICATE_RESPONSE, {ELEMENT_REASON: REASON_INVALID_ELEMENT})
+            print(f"{local_certificate_file} does not exist")
 
-            print(f'{certificate_file} does not exist')
-
+        self.send_response(Command.DELETE_CERTIFICATE_RESPONSE, {Element.REASON: Reason.UPDATE_CERTIFICATE})
         command, _ = self.receive_request()
 
-        if command != COMMAND_END_SESSION:
-            raise ProgramError(f'Unexpected command: {command}')
+        if command != Command.END_SESSION:
+            raise ProgramError(f"Unexpected command: {command}")
 
 
 def main():
     try:
-        short_options = 'h:t:A:p:l:s:c:H'
-        long_options = ['host=', 'timeout=', 'capf=', 'password=', 'lsc=', 'sudi=', 'certificate=', 'help']
-
         try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", [
+                "timeout=",
+                "capf=",
+                "password=",
+                "lsc=",
+                "mic=",
+                "help"
+            ])
         except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:])
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'capfc --help' for more information")
 
-        hostname = None
-        port = 3804
         timeout = 10
-        capf_certificate_file = None
         password = None
+        capf_certificate_file = None
         local_certificate_file = None
-        sudi_certificate_file = None
+        installed_certificate_file = None
         certificate_file = None
         help = False
 
         for option, argument in options:
-            if option in ('-h', '--host'):
-                hostname = argument
-
-                if ':' in hostname:
-                    hostname, port = hostname.rsplit(':', maxsplit = 1)
-
+            match option, argument:
+                case "--timeout", timeout:
                     try:
-                        port = int(port)
+                        timeout = int(timeout)
 
-                        if port < 1 or port > 65535:
+                        if timeout < 1:
                             raise ValueError
 
                     except ValueError:
-                        raise ProgramError(f'Invalid port: {port}')
+                        raise ProgramError(f"Invalid timeout: {timeout}")
 
-                if not re.search(r'(?xi) ^ (?: [a-z0-9\-]+ \.)* [a-z0-9\-]+ $', hostname):
-                    raise ProgramError(f'Invalid host: {hostname}')
+                case "--password", password:
+                    if not re.search(r"(?x) [0-9]{4,16} $", password):
+                        raise ProgramError(f"Invalid password: {password}")
 
-            elif option in ('-t', '--timeout'):
-                timeout = argument
-
-                try:
-                    timeout = int(timeout)
-
-                    if timeout < 1:
-                        raise ValueError
-
-                except ValueError:
-                    raise ProgramError(f'Invalid timeout: {timeout}')
-
-            elif option in ('-A', '--capf'):
-                capf_certificate_file = argument
-
-            elif option in ('-p', '--password'):
-                password = argument
-
-                if not re.search(r'(?x) [0-9]{4,16} $', password):
-                    raise ProgramError(f'Invalid password: {password}')
-
-            elif option in ('-l', '--lsc'):
-                local_certificate_file = argument
-
-            elif option in ('-s', '--sudi'):
-                sudi_certificate_file = argument
-
-            elif option in ('-c', '--certificate'):
-                certificate_file = argument
-
-            elif option in ('-H', '--help'):
-                help = True
+                case "--capf", capf_certificate_file:
+                    pass
+                case "--lsc", local_certificate_file:
+                    pass
+                case "--mic", installed_certificate_file:
+                    pass
+                case "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] DEVICE-NAME\n'
-                  'Get a certificate from a CAPF server.\n'
-                  '\n'
-                  '  -A, --capf CAPF-CERT-FILE      CAPF certificate file or directory\n'
-                  '  -h, --host HOST[:PORT]         host name or IP address and port of the CAPF server\n'
-                  '  -t, --timeout TIMEOUT          connection timeout in seconds (default 10)\n'
-                  '  -p, --password PASSWORD        authentication password, 4 to 16 numbers\n'
-                  '  -l, --lsc CERT-FILE            authentication RSA or EC LSC certificate\n'
-                  '  -s, --sudi CERT-FILE           authentication RSA SUDI certificate (default --lsc)\n'
-                  '  -c, --certificate CERT-FILE    device certificate (default DEVICE-NAME.pem)\n'
-                  '  -H, --help                     print this help and exit\n'
-                  '\n'
-                  'DEVICE-NAME is in SEPMAC format, eg: SEP58971ECC97C1.\n'
-                  'Default PORT for CAPF server is 3804.\n')
+            print("Usage: capfc HOST[:PORT] [OPTIONS] DEVICE-NAME\n"
+                  "Get a certificate from a CAPF server.\n"
+                  "\n"
+                  "Available OPTIONS:\n"
+                  "\n"
+                  "  --capf CAPF-CERT-FILE    CAPF certificate file or directory\n"
+                  "  --timeout TIMEOUT        Connection timeout in seconds (default 10)\n"
+                  "  --password PASSWORD      Authentication password, 4 to 16 numbers\n"
+                  "  --lsc LSC-CERT-FILE      Authentication RSA or EC local security certificate (LSC)\n"
+                  "  --mic MIC-CERT-FILE      Authentication RSA manufacturer installed certificate (MIC)\n"
+                  "  --help                   Print this help and exit\n"
+                  "\n"
+                  "HOST is host name or IP address and optional port of the CAPF server, default\n"
+                  "server PORT is 3804.\n"
+                  "\n"
+                  "DEVICE-NAME is in SEPMAC format, eg: SEP58971ECC97C1.")
 
             return
 
         if not len(arguments):
-            raise ProgramError('No device name specified')
+            raise ProgramError("No host specified")
 
-        device_name = arguments[0]
+        hostname = arguments.pop(0)
 
-        if not re.search(r'(?x) ^ SEP [0-9A-F]{12} $', device_name):
-            raise ProgramError(f'Invalid device name: {device_name}')
+        if ":" in hostname:
+            hostname, port = hostname.rsplit(":", maxsplit = 1)
 
-        if certificate_file is None:
-            certificate_file = device_name + '.pem'
+            try:
+                port = int(port)
 
-        if hostname is None:
-            raise ProgramError('No host specified')
+                if port < 1 or port > 65535:
+                    raise ValueError
 
-        if capf_certificate_file is None:
-            raise ProgramError('No CAPF certificate specified')
+            except ValueError:
+                raise ProgramError(f"Invalid port: {port}")
+
+        else:
+            port = 3804
+
+        if not re.search(r"(?xi) ^ (?: [a-z0-9\-]+ \.)* [a-z0-9\-]+ $", hostname):
+            raise ProgramError(f"Invalid host: {hostname}")
+
+        if not len(arguments):
+            raise ProgramError("No device name specified")
+
+        device_name = arguments.pop(0)
+
+        if not re.search(r"(?x) ^ SEP [0-9A-F]{12} $", device_name):
+            raise ProgramError(f"Invalid device name: {device_name}")
+
+        if not capf_certificate_file:
+            raise ProgramError("No CAPF certificate specified")
+
+        if not certificate_file:
+            certificate_file = device_name + ".pem"
 
         capf_client = CapfClient(hostname, port, timeout, capf_certificate_file)
-        capf_client.scheduled_operation(device_name, password, local_certificate_file, sudi_certificate_file, certificate_file)
+        capf_client.scheduled_command(device_name, password, local_certificate_file, installed_certificate_file)
 
     except ProgramError as error:
         print(str(error), file = sys.stderr)
@@ -667,5 +690,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

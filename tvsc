@@ -8,6 +8,7 @@ import sys
 import os.path
 import re
 import getopt
+import enum
 import traceback
 import socket
 import ssl
@@ -18,35 +19,45 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization, hashes
 
 
-PROTOCOL_ID = 87
-PROTOCOL_VERSION = 1
-
-COMMAND_NONE = 0
-COMMAND_VERIFY_REQUEST = 1
-COMMAND_VERIFY_RESPONSE = 2
-COMMAND_QUERY_REQUEST = 3
-COMMAND_QUERY_RESPONSE = 4
-
-ELEMENT_DEVICE_NAME = 1
-ELEMENT_CERTIFICATE = 2
-ELEMENT_STATUS = 7
-ELEMENT_ROLES = 8
-ELEMENT_TTL = 9
-
-STATUS_VALID = 0
-STATUS_INVALID = 1
-
-ROLE_SAST = 0
-ROLE_CCM = 1
-ROLE_CCM_TFTP = 2
-ROLE_TFTP = 3
-ROLE_CAPF = 4
-ROLE_APP_SERVER = 7
-ROLE_TVS = 21
-
-
 class ProgramError(Exception):
     pass
+
+
+class Protocol(enum.IntEnum):
+    HEADER_LENGTH = 10
+    ID = 87
+    VERSION = 1
+
+
+class Command(enum.IntEnum):
+    NONE = 0
+    VERIFY_REQUEST = 1
+    VERIFY_RESPONSE = 2
+    QUERY_REQUEST = 3
+    QUERY_RESPONSE = 4
+
+
+class Element(enum.IntEnum):
+    DEVICE_NAME = 1
+    CERTIFICATE = 2
+    STATUS = 7
+    ROLES = 8
+    TTL = 9
+
+
+class Status(enum.IntEnum):
+    VALID = 0
+    INVALID = 1
+
+
+class Role(enum.IntEnum):
+    SAST = 0
+    CCM = 1
+    CCM_TFTP = 2
+    TFTP = 3
+    CAPF = 4
+    APP_SERVER = 7
+    TVS = 21
 
 
 class TvsClient:
@@ -65,7 +76,7 @@ class TvsClient:
                 ssl_context.load_verify_locations(cafile = tvs_certificate_file)
 
         except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-            raise ProgramError(f'Unable to load {tvs_certificate_file}: {error.strerror}')
+            raise ProgramError(f"Unable to load {tvs_certificate_file}: {error.strerror}")
 
         ssl_context.verify_mode = ssl.CERT_REQUIRED
         ssl_context.check_hostname = False
@@ -84,45 +95,42 @@ class TvsClient:
             raise ProgramError(error.strerror)
 
     def __del__(self):
-        if self.socket is not None:
+        if self.socket:
             self.socket.close()
 
     def send_request(self, command, elements):
         request = bytes()
 
-        device_name = elements.get(ELEMENT_DEVICE_NAME, None)
+        if (device_name := elements.get(Element.DEVICE_NAME, None)) is not None:
+            device_name = b"\x01" + device_name.encode()
 
-        if device_name is not None:
-            device_name = b'\x01' + device_name.encode('utf-8')
+            request += struct.pack("> B H", Element.DEVICE_NAME, len(device_name)) + device_name
 
-            request += struct.pack('> B H', ELEMENT_DEVICE_NAME, len(device_name)) + device_name
+        if (certificate := elements.get(Element.CERTIFICATE, None)) is not None:
+            request += struct.pack("> B H", Element.CERTIFICATE, len(certificate)) + certificate
 
-        certificate = elements.get(ELEMENT_CERTIFICATE, None)
-
-        if certificate is not None:
-            request += struct.pack('> B H', ELEMENT_CERTIFICATE, len(certificate)) + certificate
-
-        self.socket.sendall(struct.pack('> B B B B I H', PROTOCOL_ID, PROTOCOL_VERSION, command, 0, self.session_id, len(request)) + request)
+        self.socket.sendall(struct.pack("> B B B B I H",
+            Protocol.ID, Protocol.VERSION, command, 0, self.session_id, len(request)) + request)
 
     def receive_response(self):
-        response = self.socket.recv(10)
+        response = self.socket.recv(Protocol.HEADER_LENGTH)
 
         if not len(response):
-            raise ProgramError('Server closed socket')
+            raise ProgramError("Server closed socket")
 
-        if len(response) != 10:
-            raise ProgramError('Invalid header length')
+        if len(response) != Protocol.HEADER_LENGTH:
+            raise ProgramError("Invalid header length")
 
-        (protocol_id, version, command, session_id, response_length) = struct.unpack_from('> B B B x I H', response, 0)
+        protocol_id, version, command, session_id, response_length = struct.unpack_from("> B B B x I H", response)
 
-        if protocol_id != PROTOCOL_ID:
-            raise ProgramError(f'Invalid protocol ID: {protocol_id}')
+        if protocol_id != Protocol.ID:
+            raise ProgramError(f"Invalid protocol ID: {protocol_id}")
 
-        if version > PROTOCOL_VERSION:
-            raise ProgramError(f'Invalid protocol version: {version}')
+        if version > Protocol.VERSION:
+            raise ProgramError(f"Invalid protocol version: {version}")
 
         if session_id != self.session_id:
-            raise ProgramError(f'Mismatched session ID: {session_id}')
+            raise ProgramError(f"Mismatched session ID: {session_id}")
 
         response = bytes()
 
@@ -135,203 +143,198 @@ class TvsClient:
             response += response_chunk
 
         if len(response) != response_length:
-            raise ProgramError('Truncated response')
+            raise ProgramError("Truncated response")
 
         elements = {}
-        index = 0
+        tag_index = 0
 
-        while index < len(response):
-            (tag, length) = struct.unpack_from('> B H', response, index)
-            index += 3
+        while tag_index < len(response):
+            tag, tag_length = struct.unpack_from("> B H", response, tag_index)
+            tag_index += 3
 
-            if tag == ELEMENT_STATUS:
-                status = response[index]
-                elements[ELEMENT_STATUS] = status
+            if not tag_length:
+                raise ProgramError("Invalid element tag length")
 
-            elif tag == ELEMENT_ROLES:
-                roles = []
+            match tag, response[tag_index:tag_index + tag_length]:
+                case Element.STATUS, status:
+                    elements[Element.STATUS] = struct.unpack("B", status)[0]
 
-                for role in response[index:index + length]:
-                    roles.append(role)
+                case Element.ROLES, roles:
+                    elements[Element.ROLES] = [role for (role,) in struct.iter_unpack("B", roles)]
 
-                elements[ELEMENT_ROLES] = roles
+                case Element.TTL, ttl:
+                    elements[Element.TTL] = struct.unpack("> I", ttl)[0]
 
-            elif tag == ELEMENT_TTL:
-                (ttl,) = struct.unpack_from('> I', response, index)
-                elements[ELEMENT_TTL] = ttl
+                case _:
+                    raise ProgramError(f"Unknown element tag: {tag}")
 
-            else:
-                raise ProgramError(f'Unknown element tag: {tag}')
-
-            index += length
+            tag_index += tag_length
 
         return command, elements
 
     def verify_certificate(self, device_name, certificate_file):
         try:
-            with open(certificate_file, 'rb') as file:
+            with open(certificate_file, "rb") as file:
                 certificate = file.read()
 
         except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-            raise ProgramError(f'{error.strerror}: {error.filename}')
+            raise ProgramError(f"{error.strerror}: {error.filename}")
 
         try:
             certificate = x509.load_pem_x509_certificate(certificate)
         except ValueError:
-            raise ProgramError(f'No certificate in file: {certificate_file}')
+            raise ProgramError(f"No certificate in file: {certificate_file}")
 
         TvsClient.session_id += 1
         self.session_id = TvsClient.session_id
 
-        self.send_request(COMMAND_VERIFY_REQUEST, {
-            ELEMENT_DEVICE_NAME: device_name,
-            ELEMENT_CERTIFICATE: certificate.public_bytes(serialization.Encoding.DER)
+        self.send_request(Command.VERIFY_REQUEST, {
+            Element.DEVICE_NAME: device_name,
+            Element.CERTIFICATE: certificate.public_bytes(serialization.Encoding.DER)
         })
 
         command, elements = self.receive_response()
 
-        if command != COMMAND_VERIFY_RESPONSE:
-            raise ProgramError(f'Unexpected command: {command}')
+        if command != Command.VERIFY_RESPONSE:
+            raise ProgramError(f"Unexpected command: {command}")
 
         serial_number = certificate.serial_number
-        serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = 'big')
-        serial_number = binascii.hexlify(serial_number).decode('utf-8')
+        serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = "big")
+        serial_number = binascii.hexlify(serial_number).decode()
 
-        subject_name = ','.join([attribute.rfc4514_string() for attribute in certificate.subject])
-        issuer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.issuer])
+        subject_name = ",".join([attribute.rfc4514_string() for attribute in certificate.subject])
+        issuer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.issuer])
 
         certificate_hash = certificate.fingerprint(hashes.SHA256())
-        certificate_hash = binascii.hexlify(certificate_hash).decode('utf-8')
+        certificate_hash = binascii.hexlify(certificate_hash).decode()
 
-        print(f'Subject Name:     {subject_name}')
-        print(f'Issuer Name:      {issuer_name}')
-        print(f'Serial Number:    {serial_number}')
-        print(f'Certificate Hash: {certificate_hash}')
+        print(f"Subject Name:     {subject_name}")
+        print(f"Issuer Name:      {issuer_name}")
+        print(f"Serial Number:    {serial_number}")
+        print(f"Certificate Hash: {certificate_hash}")
 
-        status = elements.get(ELEMENT_STATUS, None)
+        if (status := elements.get(Element.STATUS, None)) is None:
+            raise ProgramError("No status element")
 
-        if status is None:
-            raise ProgramError('No status element')
+        print("Status:           ", end = "")
 
-        print('Status:           ', end = '')
+        match status:
+            case Status.VALID:
+                print("Valid")
+            case Status.INVALID:
+                print("Invalid")
 
-        if status == STATUS_VALID:
-            print('Valid')
-        else:
-            print('Invalid')
+        if (roles := elements.get(Element.ROLES, None)) is not None:
+            for role in roles:
+                print("Role:             ", end = "")
 
-        roles = elements.get(ELEMENT_ROLES, [])
+                match role:
+                    case Role.SAST:
+                        print("SAST")
+                    case Role.CCM:
+                        print("CCM")
+                    case Role.CCM_TFTP:
+                        print("CCM+TFTP")
+                    case Role.TFTP:
+                        print("TFTP")
+                    case Role.CAPF:
+                        print("CAPF")
+                    case Role.APP_SERVER:
+                        print("APP-SERVER")
+                    case Role.TVS:
+                        print("TVS")
+                    case _:
+                        print(f"{role}")
 
-        for role in roles:
-            print('Role:             ', end = '')
-
-            if role == ROLE_SAST:
-                print('SAST')
-            elif role == ROLE_CCM:
-                print('CCM')
-            elif role == ROLE_CCM_TFTP:
-                print('CCM+TFTP')
-            elif role == ROLE_TFTP:
-                print('TFTP')
-            elif role == ROLE_CAPF:
-                print('CAPF')
-            elif role == ROLE_APP_SERVER:
-                print('APP-SERVER')
-            elif role == ROLE_TVS:
-                print('TVS')
-            else:
-                print(f'{role}')
-
-        ttl = elements.get(ELEMENT_TTL, None)
-
-        if ttl is not None:
-            print(f'TTL:              {ttl} seconds')
+        if (ttl := elements.get(Element.TTL, None)) is not None:
+            print(f"TTL:              {ttl} seconds")
 
 
 def main():
     try:
-        short_options = 'h:t:T:d:H'
-        long_options = ['host=', 'timeout=', 'tvs=', 'device=', 'help']
-
         try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", [
+                "timeout=",
+                "tvs=",
+                "device=",
+                "help"
+            ])
         except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:])
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'tvsc --help' for more information")
 
-        hostname = None
-        port = 2445
         timeout = 10
         tvs_certificate_file = None
-        device_name = 'CP-0000-SEP000000000000'
+        device_name = "CP-0000-SEP000000000000"
         help = False
 
         for option, argument in options:
-            if option in ('-h', '--host'):
-                hostname = argument
-
-                if ':' in hostname:
-                    hostname, port = hostname.rsplit(':', maxsplit = 1)
-
+            match option, argument:
+                case "--timeout", timeout:
                     try:
-                        port = int(port)
+                        timeout = int(timeout)
 
-                        if port < 1 or port > 65535:
+                        if timeout < 1:
                             raise ValueError
 
                     except ValueError:
-                        raise ProgramError(f'Invalid port: {port}')
+                        raise ProgramError(f"Invalid timeout: {timeout}")
 
-                if not re.search(r'(?xi) ^ (?: [a-z0-9\-]+ \.)* [a-z0-9\-]+ $', hostname):
-                    raise ProgramError(f'Invalid host: {hostname}')
+                case "--tvs", tvs_certificate_file:
+                    pass
 
-            elif option in ('-t', '--timeout'):
-                timeout = argument
+                case "--device", device_name:
+                    if not re.search(r"(?x) ^ CP - [0-9]{4} - SEP [0-9A-F]{12} $", device_name):
+                        raise ProgramError(f"Invalid device name: {device_name}")
 
-                try:
-                    timeout = int(timeout)
-
-                    if timeout < 1:
-                        raise ValueError
-
-                except ValueError:
-                    raise ProgramError(f'Invalid timeout: {timeout}')
-
-            elif option in ('-T', '--tvs'):
-                tvs_certificate_file = argument
-
-            elif option in ('-d', '--device'):
-                device_name = argument
-
-                if not re.search(r'(?x) ^ CP - [0-9]{4} - SEP [0-9A-F]{12} $', device_name):
-                    raise ProgramError(f'Invalid device name: {device_name}')
-
-            elif option in ('-H', '--help'):
-                help = True
+                case "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] CERT-FILE\n'
-                  'Query the validity of a certificate using a TVS server.\n'
-                  '\n'
-                  '  -T, --tvs TVS-CERT-FILE     TVS certificate file or directory\n'
-                  '  -h, --host HOST[:PORT]      host name or IP address and port of the TVS server\n'
-                  '  -t, --timeout TIMEOUT       connection timeout in seconds (default 10)\n'
-                  '  -d, --device DEVICE-NAME    device name in CP-MODEL-SEPMAC format (default CP-0000-SEP000000000000)\n'
-                  '  -H, --help                  print this help and exit\n'
-                  '\n'
-                  'Default TVS server PORT is 2445')
+            print("Usage: tvsc HOST[:PORT] [OPTIONS] CERT-FILE\n"
+                  "Query the validity of a certificate using a TVS server.\n"
+                  "\n"
+                  "Available OPTIONS:\n"
+                  "\n"
+                  "  --tvs TVS-CERT-FILE     TVS certificate file or directory\n"
+                  "  --timeout TIMEOUT       Connection timeout in seconds (default 10)\n"
+                  "  --device DEVICE-NAME    Device name in CP-MODEL-SEPMAC format (default CP-0000-SEP000000000000)\n"
+                  "  --help                  Print this help and exit\n"
+                  "\n"
+                  "HOST is host name or IP address and optional port of the TVS server, default\n"
+                  "server PORT is 2445.")
 
             return
 
         if not len(arguments):
-            raise ProgramError('No certificate file specified')
+            raise ProgramError("No host specified")
 
-        certificate_file = arguments[0]
+        hostname = arguments.pop(0)
 
-        if hostname is None:
-            raise ProgramError('No host specified')
+        if ":" in hostname:
+            hostname, port = hostname.rsplit(":", maxsplit = 1)
 
-        if tvs_certificate_file is None:
-            raise ProgramError('No TVS certificate file specified')
+            try:
+                port = int(port)
+
+                if port < 1 or port > 65535:
+                    raise ValueError
+
+            except ValueError:
+                raise ProgramError(f"Invalid port: {port}")
+
+        else:
+            port = 2445
+
+        if not re.search(r"(?xi) ^ (?: [a-z0-9\-]+ \.)* [a-z0-9\-]+ $", hostname):
+            raise ProgramError(f"Invalid host: {hostname}")
+
+        if not len(arguments):
+            raise ProgramError("No certificate file specified")
+
+        certificate_file = arguments.pop(0)
+
+        if not tvs_certificate_file:
+            raise ProgramError("No TVS certificate file specified")
 
         tvs_client = TvsClient(hostname, port, timeout, tvs_certificate_file)
         tvs_client.verify_certificate(device_name, certificate_file)
@@ -347,5 +350,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

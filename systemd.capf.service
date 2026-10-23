@@ -3,7 +3,7 @@ Description=Certificate Authentication Proxy Function
 Documentation=https://usecallmanager.nz/certificate-enrollment.html
 ConditionPathExists=/var/lib/capf/capf.sqlite3
 ConditionPathExists=/var/lib/capf/capf.pem
-After=network.target
+After=network-online.target
 
 [Service]
 User=capf

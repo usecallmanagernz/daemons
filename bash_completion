@@ -2,7 +2,7 @@
 
 _capfc_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--capf --host --timeout --certificate --password --help" -- "$2"))
+        COMPREPLY=($(compgen -W "--capf --timeout --lsc --mic --password --help" -- "$2"))
     else
         COMPREPLY=($(compgen -f -- "$2"))
     fi
@@ -14,9 +14,7 @@ complete -F _capfc_completion capfc
 
 _capfctl_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--list --set --delete --export --operation --keysize --password --help" -- "$2"))
-    elif [[ $3 = --operation ]]; then
-        COMPREPLY=($(compgen -W "install fetch delete none" -- "$2"))
+        COMPREPLY=($(compgen -W "--keysize --password --help" -- "$2"))
     else
         COMPREPLY=($(compgen -f -- "$2"))
     fi
@@ -40,7 +38,7 @@ complete -F _capfd_completion capfd
 
 _tvsc_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--tvs --host --timeout --device --help" -- "$2"))
+        COMPREPLY=($(compgen -W "--tvs --timeout --device --help" -- "$2"))
     else
         COMPREPLY=($(compgen -f -- "$2"))
     fi
@@ -52,8 +50,7 @@ complete -F _tvsc_completion tvsc
 
 _tvsctl_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--insert --list --delete --export --sast --ccm --tftp \
-                                 --ccm-tftp --capf --app-server --tvs --ttl --help" -- "$2"))
+        COMPREPLY=($(compgen -W "--sast --ccm --tftp --ccm-tftp --capf --app-server --tvs --ttl --help" -- "$2"))
     else
         COMPREPLY=($(compgen -f -- "$2"))
     fi
