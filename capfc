@@ -355,9 +355,6 @@ class CapfClient:
         except ValueError:
             raise ProgramError(f"No private-key in file: {local_certificate_file}")
 
-        if not isinstance(private_key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
-            raise ProgramError(f"No RSA or EC private-key in file: {local_certificate_file}")
-
         certificate = certificate.public_bytes(serialization.Encoding.DER)
         authentication_data = device_name.encode() + b"\x00" + certificate
 
@@ -368,6 +365,9 @@ class CapfClient:
         elif isinstance(private_key, ec.EllipticCurvePrivateKey):
             signed_data = private_key.sign(authentication_data, ec.ECDSA(hashes.SHA1()))
             sha2_signed_data = private_key.sign(authentication_data, ec.ECDSA(hashes.SHA512()))
+
+        else:
+            raise ProgramError(f"No RSA or EC private-key in file: {local_certificate_file}")
 
         sha2_signed_data = struct.pack("> B H", HashAlgorithm.SHA512, len(sha2_signed_data)) + sha2_signed_data
 
