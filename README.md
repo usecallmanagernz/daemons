@@ -49,14 +49,14 @@ sudo cp bash_completion \
 See https://usecallmanager.nz/trust-verification.html#tvsctl
 
 ```
-sudo -u tvs /usr/local/bin/tvsctl /var/lib/tvs/tvs.sqlite3 \
-    -a /etc/ssl/private/sast.pem -s
+sudo -u tvs /usr/local/bin/tvsctl add /etc/ssl/private/sast.pem
+    --sast /var/lib/tvs/tvs.sqlite3
 
-sudo -u tvs /usr/local/bin/tvsctl /var/lib/tvs/tvs.sqlite3 \
-    -a /etc/asterisk/keys/asterisk.pem -c
+sudo -u tvs /usr/local/bin/tvsctl add /etc/asterisk/keys/asterisk.pem
+    --ccm /var/lib/tvs/tvs.sqlite3
 
-sudo -u tvs /usr/local/bin/tvsctl /var/lib/tvs/tvs.sqlite3 \
-    -a /etc/apache2/ssl-certs/apache.pem -A
+sudo -u tvs /usr/local/bin/tvsctl add /etc/apache2/ssl-certs/apache.pem
+   --app-server /var/lib/tvs/tvs.sqlite3
 
 ...
 ```
@@ -105,11 +105,11 @@ sudo cp bash_completion \
 See https://usecallmanager.nz/certificate-enrollment.html#capfctl
 
 ```
-sudo -u capf /usr/local/bin/capfctl /var/lib/capf/capf.sqlite3 \
-  -i SEP58971ECC97C1 -p 123456
+sudo -u capf /usr/local/bin/capfctl install SEP58971ECC97C1
+  --password 1234 /var/lib/capf/capf.sqlite3
 
-sudo -u capf /usr/local/bin/capfctl /var/lib/capf/capf.sqlite3 \
-  -i SEP58971ECD8532
+sudo -u capf /usr/local/bin/capfctl install SEP58971ECD8532
+  --key-size 4096 /var/lib/capf/capf.sqlite3
 
 ...
 ```
